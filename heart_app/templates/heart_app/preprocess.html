@@ -75,17 +75,18 @@
                 <div class="panel-icon">⌁</div>
                 <div>
                     <h2>Preprocessing overview</h2>
-                    <p>Dataset summary and validation results from the current CSV.</p>
+                    <p>Compare the uploaded CSV with the cleaned rows that will be used for training.</p>
                 </div>
             </div>
             <div class="panel-body">
                 {% if summary %}
-                    <div class="dataset-status"><span class="status-dot"></span>Dataset loaded and inspected</div>
+                    <div class="dataset-status"><span class="status-dot"></span>Preprocessing comparison ready</div>
                     <div class="metric-grid">
-                        <div class="metric"><span>Total records</span><strong>{{ summary.total_records|default:"—" }}</strong><small>Rows in uploaded dataset</small></div>
+                        <div class="metric"><span>Rows before → after</span><strong>{{ summary.total_records }} → {{ summary.cleaned_records }}</strong><small>{{ summary.rows_removed }} rows removed from training data</small></div>
                         <div class="metric"><span>Input features</span><strong>{{ summary.total_features|default:"13" }}</strong><small>Expected clinical attributes</small></div>
-                        <div class="metric"><span>Missing feature values</span><strong>{{ summary.missing_values|default:"0" }}</strong><small>Across required input columns</small></div>
-                        <div class="metric"><span>Duplicate rows</span><strong>{{ summary.duplicate_rows|default:"0" }}</strong><small>Exact duplicate records</small></div>
+                        <div class="metric"><span>Missing feature cells</span><strong>{{ summary.missing_values }} → {{ summary.remaining_missing_values }}</strong><small>Before → after row cleaning; remaining cells are median-imputed during training</small></div>
+                        <div class="metric"><span>Exact duplicate rows</span><strong>{{ summary.duplicate_rows }} found · {{ summary.duplicates_removed }} removed</strong><small>Duplicates do not enter training</small></div>
+                        <div class="metric"><span>Missing target rows removed</span><strong>{{ summary.missing_targets_removed }}</strong><small>Rows without labels cannot train the model</small></div>
                         <div class="metric"><span>Class 0 records</span><strong>{{ summary.class_0|default:"0" }}</strong><small>Target label 0</small></div>
                         <div class="metric"><span>Class 1 records</span><strong>{{ summary.class_1|default:"0" }}</strong><small>Target label 1</small></div>
                     </div>
@@ -100,7 +101,7 @@
                                 <thead><tr>{% for column in summary.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
                                 <tbody>
                                     {% for row in summary.preview %}
-                                        <tr>{% for column in summary.columns %}<td>{{ row|get_item:column|default:"—" }}</td>{% endfor %}</tr>
+                                        <tr>{% for column in summary.columns %}<td>{{ row|get_item:column }}</td>{% endfor %}</tr>
                                     {% endfor %}
                                 </tbody>
                             </table>
@@ -120,7 +121,7 @@
                             <a class="btn-secondary" href="{% url 'upload_dataset' %}">Upload another dataset</a>
                         </div>
                     </form>
-                    <div class="success-note">This page validates and summarizes the current dataset. It does not remove duplicates, fill missing values, or save a cleaned dataset.</div>
+                    <div class="success-note">The cleaned preview reflects the rows used for training. Remaining missing feature cells are kept here and imputed from each training fold; upload files are preserved separately from this prepared dataset.</div>
                 {% endif %}
             </div>
         </section>

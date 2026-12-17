@@ -204,7 +204,8 @@ def upload_dataset(request):
 @login_required
 def preprocess(request):
     try:
-        data_path = pipeline.personal_paths(request.user.pk)["data"]
+        paths = pipeline.personal_paths(request.user.pk)
+        data_path = paths["raw_data"] if paths["raw_data"].is_file() else paths["data"]
 
         if not data_path.exists():
             raise ValueError("Upload a dataset first.")
@@ -215,6 +216,10 @@ def preprocess(request):
             str(column).strip().lower()
             for column in df.columns
         ]
+        for alias in ("target", "heartdisease", "heart_disease"):
+            if "num" not in df.columns and alias in df.columns:
+                df = df.rename(columns={alias: "num"})
+                break
 
         required_columns = list(FEATURES) + ["num"]
         missing_columns = [
@@ -231,35 +236,31 @@ def preprocess(request):
         if df.empty:
             raise ValueError("The dataset contains no records.")
 
-        # Convert required columns to numeric values for validation.
-        for col in required_columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-
-        # Count invalid or missing target values.
-        invalid_targets = int(
-            (df["num"].isna() | ~df["num"].isin([0, 1])).sum()
-        )
-
-        # Prepare a summary without modifying the source dataset.
+        raw_rows = len(df)
+        raw_missing = int(df[FEATURES].isna().sum().sum())
+        raw_duplicates = int(df[required_columns].duplicated().sum())
+        cleaned, cleaning = pipeline.validate_training_csv(df)
         summary = {
-            "total_records": len(df),
+            "total_records": raw_rows,
+            "cleaned_records": len(cleaned),
+            "rows_removed": cleaning["rows_removed_total"],
             "total_features": len(FEATURES),
-            "missing_values": int(
-                df[FEATURES].isna().sum().sum()
-            ),
-            "duplicate_rows": int(df.duplicated().sum()),
-            "class_0": int((df["num"] == 0).sum()),
-            "class_1": int((df["num"] == 1).sum()),
-            "invalid_target_rows": invalid_targets,
-            "columns": list(df.columns),
-            "preview": df.head(10).fillna("").to_dict("records"),
+            "missing_values": raw_missing,
+            "remaining_missing_values": int(cleaned[FEATURES].isna().sum().sum()),
+            "duplicate_rows": raw_duplicates,
+            "duplicates_removed": cleaning["duplicates_removed"],
+            "missing_targets_removed": cleaning["missing_targets_removed"],
+            "class_0": int((cleaned["num"] == 0).sum()),
+            "class_1": int((cleaned["num"] == 1).sum()),
+            "columns": list(cleaned.columns),
+            "preview": cleaned.head(10).where(pd.notna(cleaned.head(10)), "—").to_dict("records"),
         }
 
         if request.method == "POST":
             messages.success(
                 request,
-                "Dataset validation completed. "
-                "Review the missing values and duplicate rows below."
+                f"Preprocessing summary: {raw_rows} uploaded rows → {len(cleaned)} training rows; "
+                f"{cleaning['rows_removed_total']} rows removed."
             )
 
         return render(

@@ -2,7 +2,6 @@ from pathlib import Path
 import json
 import hashlib
 import os
-import hashlib
 import tempfile
 from datetime import datetime, timezone
 import urllib.request
@@ -128,7 +127,7 @@ def personal_paths(user_id):
         raise ValueError("Sign in to access a personal model.")
     user_key = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:24]
     root = PERSONAL_ROOT / user_key
-    return {"data":root/"training.csv", "model":root/"personal_model.joblib", "metadata":root/"metadata.json", "report":root/"model_comparison.csv"}
+    return {"data":root/"training.csv", "raw_data":root/"upload_original.csv", "model":root/"personal_model.joblib", "metadata":root/"metadata.json", "report":root/"model_comparison.csv"}
 
 
 def model_options(user_id=None):
@@ -238,13 +237,13 @@ def train_personal(frame, user_id, test_size=0.2):
     X_train, X_test, y_train, y_test = train_test_split(df[FEATURES], df["num"], test_size=test_size, random_state=42, stratify=df["num"])
     models = {
         "Logistic Regression": make_pipe(LogisticRegression(max_iter=2000, class_weight="balanced", random_state=42)),
-        "Random Forest": make_pipe(RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=-1)),
+        "Random Forest": make_pipe(RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=1)),
         "Gradient Boosting": make_pipe(HistGradientBoostingClassifier(max_iter=100, random_state=42)),
         "SVM RBF": make_pipe(SVC(probability=True, random_state=42)),
         "KNN": make_pipe(KNeighborsClassifier(n_neighbors=5)),
         "Decision Tree": make_pipe(DecisionTreeClassifier(random_state=42)),
         "LDA": make_pipe(LinearDiscriminantAnalysis()),
-        "Random Forest + SFS": make_pipe(RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=-1), select=True),
+        "Random Forest + SFS": make_pipe(RandomForestClassifier(n_estimators=30, random_state=42, n_jobs=1), select=True),
     }
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     rows = []
@@ -285,7 +284,11 @@ def train_personal(frame, user_id, test_size=0.2):
 
 def save_personal_upload(frame, user_id):
     df, summary = validate_training_csv(frame)
-    _atomic_bytes(personal_paths(user_id)["data"], df.to_csv(index=False).encode("utf-8"))
+    paths = personal_paths(user_id)
+    _atomic_write_many({
+        paths["raw_data"]: frame.to_csv(index=False).encode("utf-8"),
+        paths["data"]: df.to_csv(index=False).encode("utf-8"),
+    })
     return df, summary
 
 
@@ -360,13 +363,13 @@ def make_pipe(estimator, select=False):
             ("imputer", SimpleImputer(strategy="median")),
             ("sfs", SequentialFeatureSelector(
                 estimator=RandomForestClassifier(
-                    n_estimators=20, random_state=42, n_jobs=1
+                    n_estimators=10, random_state=42, n_jobs=1
                 ),
                 n_features_to_select=6,
                 direction="forward",
                 scoring="accuracy",
-                cv=StratifiedKFold(n_splits=3, shuffle=True, random_state=42),
-                n_jobs=-1,
+                cv=StratifiedKFold(n_splits=2, shuffle=True, random_state=42),
+                n_jobs=1,
             )),
             ("rf", estimator),
         ])
