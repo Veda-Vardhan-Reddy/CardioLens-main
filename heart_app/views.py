@@ -161,7 +161,7 @@ def upload_dataset(request):
         if df.empty:
             raise ValueError("The uploaded CSV contains no records.")
 
-        df, cleaning = pipeline.save_personal_upload(df)
+        df, cleaning = pipeline.save_personal_upload(df, request.user.pk)
 
         messages.success(
             request,
@@ -204,7 +204,7 @@ def upload_dataset(request):
 @login_required
 def preprocess(request):
     try:
-        data_path = pipeline.PERSONAL_DATA_PATH
+        data_path = pipeline.personal_paths(request.user.pk)["data"]
 
         if not data_path.exists():
             raise ValueError("Upload a dataset first.")
@@ -292,9 +292,10 @@ def preprocess(request):
 @login_required
 def split_dataset(request):
     try:
-        if not pipeline.PERSONAL_DATA_PATH.exists():
+        personal_data_path = pipeline.personal_paths(request.user.pk)["data"]
+        if not personal_data_path.exists():
             raise ValueError("Upload a personal training CSV first.")
-        df = pd.read_csv(pipeline.PERSONAL_DATA_PATH)
+        df = pd.read_csv(personal_data_path)
 
         if df is None or df.empty:
             raise ValueError("Please upload a valid dataset first.")
@@ -373,22 +374,23 @@ def split_dataset(request):
 @login_required
 def train_models(request):
     error = None
-    rows = pipeline.get_source_report("personal")
+    paths = pipeline.personal_paths(request.user.pk)
+    rows = pipeline.get_source_report("personal", request.user.pk)
     trained = False
     if request.method == "POST":
         try:
-            if not pipeline.PERSONAL_DATA_PATH.is_file():
+            if not paths["data"].is_file():
                 raise ValueError("Upload a valid personal labeled CSV first.")
-            frame = pd.read_csv(pipeline.PERSONAL_DATA_PATH)
+            frame = pd.read_csv(paths["data"])
             test_size = float(request.session.get("personal_test_size", 0.20))
-            report, metadata = pipeline.train_personal(frame, test_size=test_size)
+            report, metadata = pipeline.train_personal(frame, request.user.pk, test_size=test_size)
             rows = report.to_dict("records")
             trained = True
             messages.success(request, f"Personal run completed with {metadata['model_name']}; results are saved separately from original results.")
         except Exception as exc:
             error = str(exc)
-            rows = pipeline.get_source_report("personal")
-    model_exists = pipeline.PERSONAL_MODEL_PATH.is_file() and pipeline.PERSONAL_META_PATH.is_file()
+            rows = pipeline.get_source_report("personal", request.user.pk)
+    model_exists = paths["model"].is_file() and paths["metadata"].is_file()
 
     return render(request, "heart_app/train.html", {
         "error": error,
@@ -409,7 +411,7 @@ def comparison(request):
         source = request.GET.get("source", "original")
         if source not in ("original", "personal"):
             raise ValueError("Choose original or personal results.")
-        rows = pipeline.get_source_report(source)
+        rows = pipeline.get_source_report(source, request.user.pk)
         error = None
 
     except Exception as exc:
@@ -420,8 +422,9 @@ def comparison(request):
     selected_model_name = None
     selection_row = None
     selected_meta = None
-    if source == "personal" and pipeline.PERSONAL_META_PATH.is_file():
-        selected_meta = json.loads(pipeline.PERSONAL_META_PATH.read_text(encoding="utf-8"))
+    user_paths = pipeline.personal_paths(request.user.pk)
+    if source == "personal" and user_paths["metadata"].is_file():
+        selected_meta = json.loads(user_paths["metadata"].read_text(encoding="utf-8"))
         selected_model_name = selected_meta.get("model_name")
         selection_row = next((row for row in rows if row.get("model") == selected_model_name), None)
     elif source == "original" and pipeline.PROPOSED_META_PATH.is_file():
@@ -506,7 +509,7 @@ def predict_view(request):
 
             # 2. Generate a prediction using the existing ML pipeline
             selected_model = request.POST.get("model_source", "")
-            prediction_result = predict(values, source=selected_model)
+            prediction_result = predict(values, source=selected_model, user_id=request.user.pk)
 
             if not isinstance(prediction_result, dict):
                 raise ValueError(
@@ -590,7 +593,7 @@ def predict_view(request):
         "result": result,
         "error": error,
         "precautions": precautions,
-        "model_options": pipeline.model_options(),
+        "model_options": pipeline.model_options(request.user.pk),
         "selected_model": request.POST.get("model_source", "original"),
     }
 
@@ -622,7 +625,7 @@ def csv_predict(request):
                 raise ValueError("The CSV file must be smaller than 25 MB.")
 
             selected_model = request.POST.get("model_source", "")
-            model, metadata = pipeline.load_selected_model(selected_model)
+            model, metadata = pipeline.load_selected_model(selected_model, request.user.pk)
 
             df = pd.read_csv(uploaded)
 
@@ -652,7 +655,7 @@ def csv_predict(request):
                     "Missing feature columns: " + ", ".join(missing)
                 )
 
-            X = pipeline.validate_features(df, selected_model)
+            X = pipeline.validate_features(df, selected_model, request.user.pk)
             if X.isna().any().any():
                 raise ValueError("Prediction CSV contains missing feature values; inference requires complete records.")
 
@@ -708,7 +711,7 @@ def csv_predict(request):
                 "total_records": len(results),
                 "selected_model": metadata.get("model_name", selected_model),
                 "model_source": selected_model,
-                "model_options": pipeline.model_options(),
+                "model_options": pipeline.model_options(request.user.pk),
                 "disease_count": int((predictions == 1).sum()),
                 "normal_count": int((predictions == 0).sum()),
             }
@@ -728,7 +731,7 @@ def csv_predict(request):
                     "message": None,
                     "columns": [],
                     "results": [],
-                    "model_options": pipeline.model_options(),
+                    "model_options": pipeline.model_options(request.user.pk),
                     "selected_model": request.POST.get("model_source", ""),
                 },
             )
@@ -741,7 +744,7 @@ def csv_predict(request):
             "message": None,
             "columns": [],
             "results": [],
-            "model_options": pipeline.model_options(),
+            "model_options": pipeline.model_options(request.user.pk),
             "selected_model": "original",
         },
     )

@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import hashlib
 import os
+import hashlib
 import tempfile
 from datetime import datetime, timezone
 import urllib.request
@@ -47,13 +48,7 @@ PROPOSED_META_PATH = MODELS / "heart_disease_rf_sfs_metadata.json"
 
 # Comparison report
 REPORT_PATH = REPORTS / "model_comparison.csv"
-PERSONAL_DATA = DATA / "personal"
-PERSONAL_MODELS = MODELS / "personal"
-PERSONAL_REPORTS = REPORTS / "personal"
-PERSONAL_DATA_PATH = PERSONAL_DATA / "training.csv"
-PERSONAL_MODEL_PATH = PERSONAL_MODELS / "personal_model.joblib"
-PERSONAL_META_PATH = PERSONAL_MODELS / "metadata.json"
-PERSONAL_REPORT_PATH = PERSONAL_REPORTS / "model_comparison.csv"
+PERSONAL_ROOT = Path(os.environ.get("CARDIOLENS_STORAGE_ROOT", DATA / "personal_users"))
 SCHEMA_PATH = DATA / "original_dataset_schema.json"
 
 URL = "https://raw.githubusercontent.com/plotly/datasets/master/heart.csv"
@@ -128,25 +123,35 @@ def schema():
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
-def model_options():
+def personal_paths(user_id):
+    if user_id is None:
+        raise ValueError("Sign in to access a personal model.")
+    user_key = hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:24]
+    root = PERSONAL_ROOT / user_key
+    return {"data":root/"training.csv", "model":root/"personal_model.joblib", "metadata":root/"metadata.json", "report":root/"model_comparison.csv"}
+
+
+def model_options(user_id=None):
     options = []
     if PROPOSED_MODEL_PATH.is_file() and PROPOSED_META_PATH.is_file():
         options.append(("original", "Original · Random Forest + SFS"))
-    if PERSONAL_MODEL_PATH.is_file() and PERSONAL_META_PATH.is_file():
+    paths = personal_paths(user_id) if user_id is not None else None
+    if paths and paths["model"].is_file() and paths["metadata"].is_file():
         options.append(("personal", "Personal · best cross-validated model"))
     return options
 
 
-def _model_files(source):
+def _model_files(source, user_id=None):
     if source == "original":
         return PROPOSED_MODEL_PATH, PROPOSED_META_PATH
     if source == "personal":
-        return PERSONAL_MODEL_PATH, PERSONAL_META_PATH
+        paths = personal_paths(user_id)
+        return paths["model"], paths["metadata"]
     raise ValueError("Choose an available model: original or personal.")
 
 
-def load_selected_model(source):
-    model_path, meta_path = _model_files(source)
+def load_selected_model(source, user_id=None):
+    model_path, meta_path = _model_files(source, user_id)
     if not model_path.is_file() or not meta_path.is_file():
         raise FileNotFoundError(f"The selected {source} model or its metadata is unavailable.")
     metadata = json.loads(meta_path.read_text(encoding="utf-8"))
@@ -155,10 +160,10 @@ def load_selected_model(source):
     return joblib.load(model_path), metadata
 
 
-def validate_features(frame, source="original"):
+def validate_features(frame, source="original", user_id=None):
     ranges = schema()["features"]
     if source == "personal":
-        _, metadata = load_selected_model("personal")
+        _, metadata = load_selected_model("personal", user_id)
         ranges = metadata.get("schema", ranges)
     clean = frame[FEATURES].copy()
     for feature in FEATURES:
@@ -222,9 +227,10 @@ def validate_training_csv(frame):
     return validated, {"rows_received": int(len(frame)), "rows_retained": int(len(validated)), "missing_targets_removed": missing_target_rows, "duplicates_removed": removed_duplicates, "rows_removed_total": int(len(frame) - len(validated)), "missing_feature_values": int(validated[FEATURES].isna().sum().sum())}
 
 
-def train_personal(frame, test_size=0.2):
+def train_personal(frame, user_id, test_size=0.2):
     if not any(np.isclose(float(test_size), allowed) for allowed in (0.20, 0.25, 0.30)):
         raise ValueError("Choose a testing ratio of 20%, 25%, or 30%.")
+    paths = personal_paths(user_id)
     df, cleaning = validate_training_csv(frame)
     counts = df["num"].value_counts()
     if counts.min() < 7:
@@ -260,8 +266,8 @@ def train_personal(frame, test_size=0.2):
     model_payload = joblib.dumps(fitted[best["model"]]) if hasattr(joblib, "dumps") else None
     # Serialize artifacts before replacing the previous successful run.
     if model_payload is None:
-        PERSONAL_MODELS.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=PERSONAL_MODELS.parent, suffix=".joblib", delete=False) as temp_model:
+        paths["model"].parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=paths["model"].parent, suffix=".joblib", delete=False) as temp_model:
             temp_model_path = Path(temp_model.name)
         try:
             joblib.dump(fitted[best["model"]], temp_model_path)
@@ -269,22 +275,22 @@ def train_personal(frame, test_size=0.2):
         finally:
             temp_model_path.unlink(missing_ok=True)
     _atomic_write_many({
-        PERSONAL_DATA_PATH: df.to_csv(index=False).encode("utf-8"),
-        PERSONAL_MODEL_PATH: model_payload,
-        PERSONAL_META_PATH: json.dumps(metadata, indent=2).encode("utf-8"),
-        PERSONAL_REPORT_PATH: report.to_csv(index=False).encode("utf-8"),
+        paths["data"]: df.to_csv(index=False).encode("utf-8"),
+        paths["model"]: model_payload,
+        paths["metadata"]: json.dumps(metadata, indent=2).encode("utf-8"),
+        paths["report"]: report.to_csv(index=False).encode("utf-8"),
     })
     return report, metadata
 
 
-def save_personal_upload(frame):
+def save_personal_upload(frame, user_id):
     df, summary = validate_training_csv(frame)
-    _atomic_bytes(PERSONAL_DATA_PATH, df.to_csv(index=False).encode("utf-8"))
+    _atomic_bytes(personal_paths(user_id)["data"], df.to_csv(index=False).encode("utf-8"))
     return df, summary
 
 
-def get_source_report(source="original"):
-    path = PERSONAL_REPORT_PATH if source == "personal" else REPORT_PATH if source == "original" else None
+def get_source_report(source="original", user_id=None):
+    path = personal_paths(user_id)["report"] if source == "personal" else REPORT_PATH if source == "original" else None
     if path is None:
         raise ValueError("Choose original or personal results.")
     if not path.is_file():
@@ -588,11 +594,11 @@ def get_report():
 # 7. PREDICT HEART DISEASE CLASS
 
 
-def predict(values, source="original"):
+def predict(values, source="original", user_id=None):
     """
     Predict using the proposed Colab-trained RF-SFS model.
     """
-    model, metadata = load_selected_model(source)
+    model, metadata = load_selected_model(source, user_id)
 
     if not isinstance(values, dict):
         raise ValueError("Prediction input must be a dictionary.")

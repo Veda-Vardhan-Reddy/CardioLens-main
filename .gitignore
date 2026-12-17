@@ -3,10 +3,14 @@ __pycache__/
 *.py[cod]
 db.sqlite3
 models/*.joblib
+!models/heart_disease_rf_sfs.joblib
 models/model_metadata.json
 reports/*.csv
+!reports/model_comparison.csv
 data/heart.csv
+!data/heart.csv
 data/personal/
+data/personal_users/
 models/personal/
 reports/personal/
 .venv/
