@@ -101,7 +101,7 @@
 
                     <label class="field" style="margin-bottom:18px;">
                         <span class="field-label">Prediction model</span>
-                        <select name="model_source" required style="width:100%;padding:12px;border:1px solid #dbe4ef;border-radius:11px;">
+                        <select id="model_source" name="model_source" required style="width:100%;padding:12px;border:1px solid #dbe4ef;border-radius:11px;">
                             {% for value, title in model_options %}
                             <option value="{{ value }}" {% if selected_model == value %}selected{% endif %}>{{ title }}</option>
                             {% endfor %}
@@ -115,10 +115,10 @@
                             <span class="field-label">{{ labels|get_item:f }}</span>
                             <span class="field-code">{{ f }}</span>
                             {% with spec=feature_schema|get_item:f %}
-                            <span class="field-range">Allowed: {{ spec.min }}–{{ spec.max }}{% if spec.categories %} · Categories: {{ spec.categories|join:", " }}{% endif %}</span>
+                            <span class="field-range" id="range-{{ f }}">Allowed: {{ spec.min }}–{{ spec.max }}{% if spec.categories %} · Categories: {{ spec.categories|join:", " }}{% endif %}</span>
                             <input
                                 type="number"
-                                step="any"
+                                step="{% if spec.categories %}1{% else %}any{% endif %}"
                                 name="{{ f }}"
                                 min="{{ spec.min }}"
                                 max="{{ spec.max }}"
@@ -143,7 +143,7 @@
                 </form>
 
                 <div class="warning">
-                    <strong>Important:</strong> Category fields must use the exact numeric codes used in your dataset. Numeric input alone does not guarantee that a value is clinically valid.
+                    <strong>Important:</strong> Category fields must use the exact numeric codes used in your dataset. Age inputs are accepted from 20 to 90 years; if that falls outside the ages represented in training data, the model is extrapolating and its output may be less reliable. Numeric input alone does not guarantee clinical validity.
                 </div>
             </div>
         </section>
@@ -212,8 +212,13 @@
                 </div>
 
                 <div class="result-metric">
-                    <span>Selected model</span>
+                    <span>Prediction model</span>
                     <strong>{{ result.model|default:"Configured prediction model" }}</strong>
+                </div>
+
+                <div class="result-metric">
+                    <span>Model source</span>
+                    <strong>{{ result.model_source_label }}</strong>
                 </div>
 
                 {% if result.probability != None %}
@@ -257,4 +262,30 @@
     {% endif %}
 
 </div>
+
+{{ model_schemas|json_script:"model-schemas-data" }}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+    const selector = document.getElementById("model_source");
+    const schemaNode = document.getElementById("model-schemas-data");
+    if (!selector || !schemaNode) return;
+    const schemas = JSON.parse(schemaNode.textContent);
+    function updateInputGuidance() {
+        const current = schemas[selector.value];
+        if (!current) return;
+        Object.entries(current).forEach(([feature, spec]) => {
+            const input = document.querySelector(`[name="${feature}"]`);
+            const range = document.getElementById(`range-${feature}`);
+            if (!input || !range) return;
+            input.min = spec.min;
+            input.max = spec.max;
+            input.step = spec.categories ? "1" : "any";
+            range.textContent = `Allowed: ${spec.min}–${spec.max}` +
+                (spec.categories ? ` · Categories: ${spec.categories.join(", ")}` : "");
+        });
+    }
+    selector.addEventListener("change", updateInputGuidance);
+    updateInputGuidance();
+});
+</script>
 {% endblock %}

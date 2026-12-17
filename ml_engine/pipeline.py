@@ -1,15 +1,19 @@
 from pathlib import Path
 import json
 import hashlib
+import io
 import os
 import tempfile
 from datetime import datetime, timezone
 import urllib.request
 
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", "1")
+
 import joblib
 import numpy as np
 import pandas as pd
 
+from sklearn.compose import ColumnTransformer
 from sklearn.model_selection import train_test_split, StratifiedKFold, cross_validate
 from sklearn.pipeline import Pipeline
 from sklearn.impute import SimpleImputer
@@ -49,6 +53,7 @@ PROPOSED_META_PATH = MODELS / "heart_disease_rf_sfs_metadata.json"
 REPORT_PATH = REPORTS / "model_comparison.csv"
 PERSONAL_ROOT = Path(os.environ.get("CARDIOLENS_STORAGE_ROOT", DATA / "personal_users"))
 SCHEMA_PATH = DATA / "original_dataset_schema.json"
+MAX_PERSONAL_TRAINING_RECORDS = 1500
 
 URL = "https://raw.githubusercontent.com/plotly/datasets/master/heart.csv"
 
@@ -62,23 +67,23 @@ FEATURES = [
 LABELS = {
     "age": "Age (years)",
     "sex": "Sex (0=female, 1=male)",
-    "cp": "Chest pain type (0-3)",
-    "trestbps": "Resting blood pressure",
-    "chol": "Cholesterol",
+    "cp": "Chest pain type",
+    "trestbps": "Resting blood pressure (mm Hg)",
+    "chol": "Cholesterol (mg/dL)",
     "fbs": "Fasting blood sugar >120 (0/1)",
     "restecg": "Resting ECG (0-2)",
-    "thalach": "Maximum heart rate",
+    "thalach": "Maximum heart rate (beats/min)",
     "exang": "Exercise angina (0/1)",
     "oldpeak": "ST depression",
-    "slope": "ST slope (0-2)",
+    "slope": "ST slope",
     "ca": "Major vessels (0-3)",
     "thal": "Thal category",
 }
 
 RANGES = {
-    "age": (1, 120),
+    "age": (20, 90),
     "sex": (0, 1),
-    "cp": (0, 3),
+    "cp": (0, 4),
     "trestbps": (50, 300),
     "chol": (50, 800),
     "fbs": (0, 1),
@@ -86,11 +91,21 @@ RANGES = {
     "thalach": (40, 250),
     "exang": (0, 1),
     "oldpeak": (0, 10),
-    "slope": (0, 2),
-    "ca": (0, 3),
+    "slope": (0, 3),
+    "ca": (0, 4),
     "thal": (0, 7),
 }
 BINARY_FEATURES = ("sex", "fbs", "exang")
+CATEGORICAL_CODES = {
+    "sex": [0, 1],
+    "cp": [0, 1, 2, 3, 4],
+    "fbs": [0, 1],
+    "restecg": [0, 1, 2],
+    "exang": [0, 1],
+    "slope": [0, 1, 2, 3],
+    "ca": [0, 1, 2, 3, 4],
+    "thal": [0, 1, 2, 3, 6, 7],
+}
 
 
 def _atomic_write_many(files):
@@ -122,6 +137,44 @@ def schema():
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 
+def _training_feature_schema():
+    """Broad input validation for supported UCI-style dataset encodings."""
+    result = {}
+    for feature, (low, high) in RANGES.items():
+        spec = {"min": low, "max": high}
+        if feature in CATEGORICAL_CODES:
+            spec["categories"] = CATEGORICAL_CODES[feature]
+        result[feature] = spec
+    return result
+
+
+def _observed_feature_schema(frame):
+    """Store training-partition bounds and codes for prediction validation."""
+    result = {}
+    for feature in FEATURES:
+        values = pd.to_numeric(frame[feature], errors="coerce").dropna()
+        if values.empty:
+            raise ValueError(f"Feature '{feature}' has no observed training values.")
+        if feature == "age":
+            # Accept the application-wide age range even when this training
+            # sample contains a narrower range of ages.
+            spec = {"min": 20, "max": 90}
+        else:
+            spec = {"min": float(values.min()), "max": float(values.max())}
+        if feature in CATEGORICAL_CODES:
+            spec["categories"] = sorted(values.astype(int).unique().tolist())
+        result[feature] = spec
+    return result
+
+
+def _age_input_bounds(feature_schema):
+    """Apply the app's accepted age range to stored model schemas, including older runs."""
+    normalized = {name: dict(spec) for name, spec in feature_schema.items()}
+    normalized.setdefault("age", {})
+    normalized["age"].update({"min": 20, "max": 90})
+    return normalized
+
+
 def personal_paths(user_id):
     if user_id is None:
         raise ValueError("Sign in to access a personal model.")
@@ -130,13 +183,32 @@ def personal_paths(user_id):
     return {"data":root/"training.csv", "raw_data":root/"upload_original.csv", "model":root/"personal_model.joblib", "metadata":root/"metadata.json", "report":root/"model_comparison.csv"}
 
 
+def personal_model_matches_current_upload(user_id):
+    """Return whether the saved personal model was trained on this upload."""
+    paths = personal_paths(user_id)
+    if not all(paths[key].is_file() for key in ("data", "model", "metadata")):
+        return False
+    try:
+        metadata = json.loads(paths["metadata"].read_text(encoding="utf-8"))
+        current, _ = validate_training_csv(pd.read_csv(paths["data"]))
+        fingerprint = hashlib.sha256(
+            pd.util.hash_pandas_object(current, index=True).values.tobytes()
+        ).hexdigest()
+        return metadata.get("dataset_sha256") == fingerprint
+    except Exception:
+        return False
+
+
 def model_options(user_id=None):
     options = []
     if PROPOSED_MODEL_PATH.is_file() and PROPOSED_META_PATH.is_file():
         options.append(("original", "Original · Random Forest + SFS"))
     paths = personal_paths(user_id) if user_id is not None else None
     if paths and paths["model"].is_file() and paths["metadata"].is_file():
-        options.append(("personal", "Personal · best cross-validated model"))
+        label = "Personal · best cross-validated model"
+        if not personal_model_matches_current_upload(user_id):
+            label = "Personal · previous upload (retrain recommended)"
+        options.append(("personal", label))
     return options
 
 
@@ -159,11 +231,22 @@ def load_selected_model(source, user_id=None):
     return joblib.load(model_path), metadata
 
 
+def model_feature_schema(source="original", user_id=None):
+    if source == "original":
+        return _age_input_bounds(schema()["features"])
+    if source == "personal":
+        _, metadata = load_selected_model("personal", user_id)
+        return _age_input_bounds(metadata.get("schema", schema()["features"]))
+    raise ValueError("Choose an available model: original or personal.")
+
+
 def validate_features(frame, source="original", user_id=None):
     ranges = schema()["features"]
     if source == "personal":
         _, metadata = load_selected_model("personal", user_id)
-        ranges = metadata.get("schema", ranges)
+        ranges = _age_input_bounds(metadata.get("schema", ranges))
+    elif source == "training":
+        ranges = _training_feature_schema()
     clean = frame[FEATURES].copy()
     for feature in FEATURES:
         clean[feature] = pd.to_numeric(clean[feature], errors="coerce")
@@ -190,6 +273,24 @@ def validate_training_csv(frame):
     if duplicated_columns:
         raise ValueError("Column names become ambiguous after normalization: " + ", ".join(duplicated_columns))
     aliases = [name for name in ("target", "heartdisease", "heart_disease") if name in df.columns]
+    target_sources = [name for name in ("num", *aliases) if name in df.columns]
+    normalized_targets = {}
+    for name in target_sources:
+        original = df[name].notna()
+        numeric = pd.to_numeric(df[name], errors="coerce")
+        if numeric.loc[original].isna().any():
+            raise ValueError(f"Target column '{name}' contains non-numeric values.")
+        observed = numeric.dropna().to_numpy(dtype=float)
+        if not np.isfinite(observed).all() or (numeric.dropna() < 0).any():
+            raise ValueError("Target values must be finite and non-negative; 0 maps to class 0 and positive values map to class 1.")
+        normalized_targets[name] = numeric
+    if len(target_sources) > 1:
+        primary = normalized_targets[target_sources[0]]
+        for name in target_sources[1:]:
+            alternate = normalized_targets[name]
+            both_present = primary.notna() & alternate.notna()
+            if ((primary[both_present] > 0) != (alternate[both_present] > 0)).any():
+                raise ValueError("The supplied target columns disagree after binary target conversion.")
     if "num" not in df.columns and aliases:
         df = df.rename(columns={aliases[0]: "num"})
     required = FEATURES + ["num"]
@@ -213,16 +314,22 @@ def validate_training_csv(frame):
         raise ValueError("Target values must be finite numbers.")
     df = df.dropna(subset=["num"])
     df["num"] = (df["num"] > 0).astype(int)
-    validated = validate_features(df, "original")
+    validated = validate_features(df, "training")
     validated["num"] = df["num"]
+    conflicting_labels = validated.groupby(FEATURES, dropna=False)["num"].nunique()
+    if (conflicting_labels > 1).any():
+        raise ValueError("Identical feature records have conflicting target labels. Resolve these rows before training.")
     before = len(validated)
     validated = validated.drop_duplicates().reset_index(drop=True)
     removed_duplicates = before - len(validated)
     counts = validated["num"].value_counts()
     if len(counts) != 2 or min(counts.get(0, 0), counts.get(1, 0)) < 7:
-        raise ValueError("After removing duplicate rows, each target class needs at least 7 examples for a stratified 80/20 split and five-fold CV.")
+        raise ValueError("After removing duplicate rows, each target class needs at least 7 examples for the available stratified split choices and five-fold CV.")
     if validated[FEATURES].isna().all(axis=1).any():
         raise ValueError("Rows with all feature values missing cannot be imputed.")
+    empty_features = validated[FEATURES].columns[validated[FEATURES].isna().all()].tolist()
+    if empty_features:
+        raise ValueError("These feature columns contain no values and cannot be imputed: " + ", ".join(empty_features))
     return validated, {"rows_received": int(len(frame)), "rows_retained": int(len(validated)), "missing_targets_removed": missing_target_rows, "duplicates_removed": removed_duplicates, "rows_removed_total": int(len(frame) - len(validated)), "missing_feature_values": int(validated[FEATURES].isna().sum().sum())}
 
 
@@ -231,16 +338,21 @@ def train_personal(frame, user_id, test_size=0.2):
         raise ValueError("Choose a testing ratio of 20%, 25%, or 30%.")
     paths = personal_paths(user_id)
     df, cleaning = validate_training_csv(frame)
+    if len(df) > MAX_PERSONAL_TRAINING_RECORDS:
+        raise ValueError(f"The cleaned dataset has {len(df):,} rows. The current service supports up to {MAX_PERSONAL_TRAINING_RECORDS:,} training rows per run.")
     counts = df["num"].value_counts()
     if counts.min() < 7:
         raise ValueError("Each class needs at least 7 examples to support the held-out split and five-fold CV.")
     X_train, X_test, y_train, y_test = train_test_split(df[FEATURES], df["num"], test_size=test_size, random_state=42, stratify=df["num"])
+    if y_train.value_counts().min() < 5:
+        raise ValueError("This split leaves fewer than five training records in a target class, so five-fold CV cannot run. Choose a smaller test percentage or upload more records.")
     models = {
         "Logistic Regression": make_pipe(LogisticRegression(max_iter=2000, class_weight="balanced", random_state=42)),
         "Random Forest": make_pipe(RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=1)),
         "Gradient Boosting": make_pipe(HistGradientBoostingClassifier(max_iter=100, random_state=42)),
         "SVM RBF": make_pipe(SVC(probability=True, random_state=42)),
-        "KNN": make_pipe(KNeighborsClassifier(n_neighbors=5)),
+        # Three neighbors remains valid in the smallest allowed training CV fold.
+        "KNN": make_pipe(KNeighborsClassifier(n_neighbors=3)),
         "Decision Tree": make_pipe(DecisionTreeClassifier(random_state=42)),
         "LDA": make_pipe(LinearDiscriminantAnalysis()),
         "Random Forest + SFS": make_pipe(RandomForestClassifier(n_estimators=30, random_state=42, n_jobs=1), select=True),
@@ -260,7 +372,7 @@ def train_personal(frame, user_id, test_size=0.2):
     best = max(rows, key=lambda row: row["cv_accuracy_mean"])
     timestamp = datetime.now(timezone.utc).isoformat()
     fingerprint = hashlib.sha256(pd.util.hash_pandas_object(df, index=True).values.tobytes()).hexdigest()
-    metadata = {"model_name": best["model"], "source":"personal", "input_features":FEATURES, "schema":schema()["features"], "preprocessing":"Median imputation; StandardScaler for scaled estimators; fitted only on training folds", "dataset_sha256":fingerprint, "split":{"test_size":test_size,"random_state":42,"stratified":True,"train_records":len(X_train),"test_records":len(X_test)}, "training_timestamp":timestamp, "cleaning":cleaning, "target_rule":"0 maps to class 0; positive values map to class 1"}
+    metadata = {"model_name": best["model"], "source":"personal", "input_features":FEATURES, "schema":_observed_feature_schema(X_train), "preprocessing":"Median imputation for continuous variables; most-frequent imputation for categorical variables; scaling for scaled estimators. Fitted on training folds only.", "dataset_sha256":fingerprint, "split":{"test_size":test_size,"random_state":42,"stratified":True,"train_records":len(X_train),"test_records":len(X_test),"cross_validation":"Stratified five-fold CV on training records only"}, "training_timestamp":timestamp, "cleaning":cleaning, "target_rule":"0 maps to class 0; positive values map to class 1"}
     report = pd.DataFrame(rows).sort_values("cv_accuracy_mean", ascending=False)
     model_payload = joblib.dumps(fitted[best["model"]]) if hasattr(joblib, "dumps") else None
     # Serialize artifacts before replacing the previous successful run.
@@ -284,6 +396,8 @@ def train_personal(frame, user_id, test_size=0.2):
 
 def save_personal_upload(frame, user_id):
     df, summary = validate_training_csv(frame)
+    if len(df) > MAX_PERSONAL_TRAINING_RECORDS:
+        raise ValueError(f"After removing duplicate and unlabeled rows, the dataset has {len(df):,} rows. The current service supports up to {MAX_PERSONAL_TRAINING_RECORDS:,} training rows per run.")
     paths = personal_paths(user_id)
     _atomic_write_many({
         paths["raw_data"]: frame.to_csv(index=False).encode("utf-8"),
@@ -306,8 +420,8 @@ def get_source_report(source="original", user_id=None):
 
 
 # 3. LOAD AND VALIDATE DATASET
-def load_data():
-    """Load and validate data/heart.csv, downloading the default CSV if absent."""
+def load_data(deduplicate=False):
+    """Load the bundled heart CSV; optionally collapse repeated feature records."""
     path = DATA / "heart.csv"
 
     if not path.exists():
@@ -352,15 +466,38 @@ def load_data():
         raise ValueError(
             "After target conversion, the dataset must contain both class 0 and class 1."
         )
+    if deduplicate:
+        conflicting = df.groupby(FEATURES, dropna=False)["num"].nunique()
+        if (conflicting > 1).any():
+            raise ValueError(
+                "The original dataset has identical feature records with conflicting labels; "
+                "resolve them before duplicate-aware evaluation."
+            )
+        df = df.drop_duplicates(subset=FEATURES).reset_index(drop=True)
     return df
 
 
 # 4. BUILD MACHINE-LEARNING PIPELINES
 def make_pipe(estimator, select=False):
     """Build preprocessing and classifier steps inside each training fold."""
+    imputer = ColumnTransformer(
+        [
+            (
+                f"impute_{feature}",
+                SimpleImputer(
+                    strategy="most_frequent" if feature in CATEGORICAL_CODES else "median",
+                    keep_empty_features=True,
+                ),
+                [feature],
+            )
+            for feature in FEATURES
+        ],
+        remainder="drop",
+        verbose_feature_names_out=False,
+    )
     if select:
         return Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
+            ("imputer", imputer),
             ("sfs", SequentialFeatureSelector(
                 estimator=RandomForestClassifier(
                     n_estimators=10, random_state=42, n_jobs=1
@@ -375,7 +512,7 @@ def make_pipe(estimator, select=False):
         ])
 
     return Pipeline([
-        ("imputer", SimpleImputer(strategy="median")),
+        ("imputer", imputer),
         ("scaler", StandardScaler()),
         ("model", estimator),
     ])
@@ -383,12 +520,7 @@ def make_pipe(estimator, select=False):
 
 # 5. TRAIN AND EVALUATE ALL EIGHT MODELS
 def train(test_size=0.20):
-    """
-    Train eight classifiers. test_size accepts 0.20, 0.25, or 0.30.
-    Cross-validation is performed on training data only; test metrics are
-    calculated on the held-out test set. Random Forest + SFS remains the
-    model saved for manual and CSV prediction.
-    """
+    """Evaluate all eight models on unique records and refresh the original RF+SFS artifacts."""
     try:
         test_size = float(test_size)
     except (TypeError, ValueError) as exc:
@@ -397,37 +529,43 @@ def train(test_size=0.20):
     if not any(np.isclose(test_size, allowed) for allowed in (0.20, 0.25, 0.30)):
         raise ValueError("Choose a testing ratio of 20%, 25%, or 30%.")
 
-    df = load_data()
+    raw_df = load_data()
+    df = load_data(deduplicate=True)
     X, y = df[FEATURES], df["num"]
 
-    if y.nunique() != 2 or y.value_counts().min() < 5:
+    if y.nunique() != 2 or y.value_counts().min() < 7:
         raise ValueError(
-            "The dataset must contain both target classes, with at least five records in each."
+            "The deduplicated dataset must contain both target classes, with at least seven unique records in each."
         )
 
     print("=" * 65)
     print("HEART DISEASE MODEL TRAINING")
     print("=" * 65)
     print("Dataset shape:", df.shape)
-    print("Duplicate rows:", int(df.duplicated().sum()))
+    print("Original source rows:", len(raw_df))
+    print("Unique feature records used:", len(df))
+    print("Repeated source rows excluded:", len(raw_df) - len(df))
     print("\nClass distribution:")
     print(y.value_counts().sort_index())
 
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=test_size, stratify=y, random_state=42
     )
+    if y_train.value_counts().min() < 5:
+        raise ValueError(
+            "The selected split leaves fewer than five training records in a class; "
+            "use a smaller testing percentage or more unique data."
+        )
     print("\nTraining records:", len(X_train))
     print("Testing records:", len(X_test))
     print("Testing ratio:", f"{test_size:.0%}")
 
-    # Train only the seven Django comparison models.
-    # Random Forest + SFS is preserved from the existing Colab report.
     models = {
         "Logistic Regression": make_pipe(LogisticRegression(
             max_iter=2000, class_weight="balanced", random_state=42
         )),
         "Random Forest": make_pipe(RandomForestClassifier(
-            n_estimators=200, random_state=42, n_jobs=-1
+            n_estimators=200, random_state=42, n_jobs=1
         )),
         "Gradient Boosting": make_pipe(HistGradientBoostingClassifier(
             max_iter=100, random_state=42
@@ -436,35 +574,21 @@ def train(test_size=0.20):
         "KNN": make_pipe(KNeighborsClassifier(n_neighbors=7)),
         "Decision Tree": make_pipe(DecisionTreeClassifier(random_state=42)),
         "LDA": make_pipe(LinearDiscriminantAnalysis()),
+        "Random Forest + SFS": make_pipe(
+            RandomForestClassifier(n_estimators=200, random_state=42, n_jobs=1),
+            select=True,
+        ),
     }
-
-    # Keep the existing Colab RF + SFS report row; never retrain that model.
-    existing_proposed_row = None
-    if REPORT_PATH.exists():
-        try:
-            old_report = pd.read_csv(REPORT_PATH)
-            if "model" in old_report.columns:
-                matches = old_report[old_report["model"].astype(str) == "Random Forest + SFS"]
-                if not matches.empty:
-                    existing_proposed_row = matches.iloc[0].to_dict()
-        except Exception:
-            existing_proposed_row = None
-
-    if existing_proposed_row is None:
-        raise FileNotFoundError(
-            f"Could not find 'Random Forest + SFS' in {REPORT_PATH}. "
-            "Restore the Colab-generated model_comparison.csv before training."
-        )
 
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     rows = []
+    fitted_models = {}
 
     for name, model in models.items():
         print("\n" + "-" * 60, flush=True)
         print("Training:", name, flush=True)
 
         try:
-            # Keep the held-out test set out of cross-validation.
             scores = cross_validate(
                 model,
                 X_train,
@@ -494,6 +618,10 @@ def train(test_size=0.20):
 
             result = {
                 "model": name,
+                "dataset_records": len(df),
+                "training_records": len(X_train),
+                "test_records": len(X_test),
+                "test_size": float(test_size),
                 "cv_accuracy_mean": float(scores["test_accuracy"].mean()),
                 "cv_f1_mean": float(scores["test_f1"].mean()),
                 "cv_roc_auc_mean": float(scores["test_roc_auc"].mean()),
@@ -512,18 +640,7 @@ def train(test_size=0.20):
                 "tp": int(tp),
             }
             rows.append(result)
-
-            # Save progress alongside the preserved Colab RF + SFS row.
-            progress_report = pd.DataFrame([existing_proposed_row] + rows)
-            sort_columns = [
-                column for column in ("cv_accuracy_mean", "cv_f1_mean")
-                if column in progress_report.columns
-            ]
-            if sort_columns:
-                progress_report = progress_report.sort_values(
-                    sort_columns, ascending=False, na_position="last"
-                )
-            progress_report.to_csv(REPORT_PATH, index=False)
+            fitted_models[name] = model
 
             print("CV accuracy:", round(result["cv_accuracy_mean"], 4), flush=True)
             print("Test accuracy:", round(result["test_accuracy"], 4), flush=True)
@@ -531,32 +648,63 @@ def train(test_size=0.20):
             print("Specificity:", round(result["specificity"], 4), flush=True)
             print("ROC-AUC:", round(result["roc_auc"], 4), flush=True)
             print(
-                f"Saved progress: {len(rows)}/{len(models)} Django models plus existing Colab RF + SFS",
+                f"Completed: {len(rows)}/{len(models)} models",
                 flush=True,
             )
 
-        except Exception:
-            # Preserve the existing Colab row and any completed Django rows.
-            pd.DataFrame([existing_proposed_row] + rows).to_csv(REPORT_PATH, index=False)
-            raise
+        except Exception as exc:
+            raise RuntimeError(f"Training failed for {name}: {exc}") from exc
 
-    report = pd.DataFrame([existing_proposed_row] + rows)
-    sort_columns = [
-        column for column in ("cv_accuracy_mean", "cv_f1_mean")
-        if column in report.columns
-    ]
-    if sort_columns:
-        report = report.sort_values(
-            sort_columns, ascending=False, na_position="last"
-        )
-    report.to_csv(REPORT_PATH, index=False)
+    report = pd.DataFrame(rows).sort_values(
+        ["cv_accuracy_mean", "cv_f1_mean"], ascending=False
+    ).reset_index(drop=True)
+
+    selected_name = "Random Forest + SFS"
+    selected_model = fitted_models[selected_name]
+    selected_features = np.asarray(FEATURES)[
+        selected_model.named_steps["sfs"].get_support()
+    ].tolist()
+    fingerprint = hashlib.sha256(
+        pd.util.hash_pandas_object(df, index=True).values.tobytes()
+    ).hexdigest()
+    metadata = {
+        "model_name": selected_name,
+        "source": "original",
+        "selection_rationale": "Designated original RF+SFS prediction workflow; it is not selected by the highest mean CV accuracy.",
+        "input_features": FEATURES,
+        "selected_features": selected_features,
+        "schema": schema()["features"],
+        "dataset_sha256": fingerprint,
+        "raw_dataset_records": int(len(raw_df)),
+        "unique_dataset_records": int(len(df)),
+        "duplicate_feature_records_removed": int(len(raw_df) - len(df)),
+        "preprocessing": "Median imputation for continuous variables and most-frequent imputation for categorical variables; imputation/scaling are fitted within training folds; SFS is fitted within each outer CV training fold.",
+        "split": {
+            "test_size": float(test_size),
+            "random_state": 42,
+            "stratified": True,
+            "duplicate_feature_groups_kept_together": True,
+            "train_records": int(len(X_train)),
+            "test_records": int(len(X_test)),
+            "cross_validation": "Stratified five-fold CV on training records only",
+        },
+        "training_timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    model_buffer = io.BytesIO()
+    joblib.dump(selected_model, model_buffer, compress=3)
+    report_bytes = report.to_csv(index=False).encode("utf-8")
+    _atomic_write_many({
+        PROPOSED_MODEL_PATH: model_buffer.getvalue(),
+        PROPOSED_META_PATH: json.dumps(metadata, indent=2).encode("utf-8"),
+        REPORT_PATH: report_bytes,
+    })
 
     print("\\n" + "=" * 65)
-    print("MODEL COMPARISON (7 Django models + existing Colab RF + SFS)")
+    print("MODEL COMPARISON (8 models; repeated feature records excluded)")
     print("=" * 65)
     print(report.to_string(index=False))
     print("\\nComparison report saved:", REPORT_PATH)
-    print("Existing Colab prediction model files were not modified.")
+    print("Original RF+SFS model, metadata and reports saved.")
     return report
 
 
@@ -607,7 +755,7 @@ def predict(values, source="original", user_id=None):
         raise ValueError("Prediction input must be a dictionary.")
 
     validated = {}
-    ranges = metadata.get("schema", schema()["features"])
+    ranges = _age_input_bounds(metadata.get("schema", schema()["features"]))
 
     for feature in FEATURES:
         if feature not in values:
@@ -636,7 +784,7 @@ def predict(values, source="original", user_id=None):
         categories = spec.get("categories")
         if categories is not None and value not in categories:
             raise ValueError(
-                f"{LABELS[feature]} must be 0 or 1."
+                f"{LABELS[feature]} must use one of the selected model's codes: {categories}."
             )
 
         validated[feature] = value

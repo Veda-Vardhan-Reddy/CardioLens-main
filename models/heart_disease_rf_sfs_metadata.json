@@ -1,26 +1,138 @@
-
 {
-    "model_name": "Random Forest + Sequential Feature Selection",
-    "target_column": "target",
-    "original_target_column": "num",
-    "binary_target_rule": "num > 0",
-    "input_features": [
-        "age",
-        "sex",
-        "cp",
-        "trestbps",
-        "chol",
-        "fbs",
-        "restecg",
-        "thalach",
-        "exang",
-        "oldpeak",
-        "slope",
-        "ca",
-        "thal"
-    ],
-    "selected_features": [],
-    "n_features_selected": 6,
+  "model_name": "Random Forest + SFS",
+  "source": "original",
+  "selection_rationale": "Designated original RF+SFS prediction workflow; it is not selected by the highest mean CV accuracy.",
+  "input_features": [
+    "age",
+    "sex",
+    "cp",
+    "trestbps",
+    "chol",
+    "fbs",
+    "restecg",
+    "thalach",
+    "exang",
+    "oldpeak",
+    "slope",
+    "ca",
+    "thal"
+  ],
+  "selected_features": [
+    "sex",
+    "cp",
+    "oldpeak",
+    "slope",
+    "ca",
+    "thal"
+  ],
+  "schema": {
+    "age": {
+      "min": 29,
+      "max": 77
+    },
+    "sex": {
+      "min": 0,
+      "max": 1,
+      "categories": [
+        0,
+        1
+      ]
+    },
+    "cp": {
+      "min": 0,
+      "max": 3,
+      "categories": [
+        0,
+        1,
+        2,
+        3
+      ]
+    },
+    "trestbps": {
+      "min": 94,
+      "max": 200
+    },
+    "chol": {
+      "min": 126,
+      "max": 564
+    },
+    "fbs": {
+      "min": 0,
+      "max": 1,
+      "categories": [
+        0,
+        1
+      ]
+    },
+    "restecg": {
+      "min": 0,
+      "max": 2,
+      "categories": [
+        0,
+        1,
+        2
+      ]
+    },
+    "thalach": {
+      "min": 71,
+      "max": 202
+    },
+    "exang": {
+      "min": 0,
+      "max": 1,
+      "categories": [
+        0,
+        1
+      ]
+    },
+    "oldpeak": {
+      "min": 0,
+      "max": 6.2
+    },
+    "slope": {
+      "min": 0,
+      "max": 2,
+      "categories": [
+        0,
+        1,
+        2
+      ]
+    },
+    "ca": {
+      "min": 0,
+      "max": 4,
+      "categories": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "thal": {
+      "min": 0,
+      "max": 3,
+      "categories": [
+        0,
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  "dataset_sha256": "1446ad03ad4f586e850676b67a44815916744239efdd288d61ea3f3ee88e18f0",
+  "raw_dataset_records": 1025,
+  "unique_dataset_records": 302,
+  "duplicate_feature_records_removed": 723,
+  "preprocessing": "Median imputation for continuous variables and most-frequent imputation for categorical variables; imputation/scaling are fitted within training folds; SFS is fitted within each outer CV training fold.",
+  "split": {
     "test_size": 0.2,
-    "random_state": 42
+    "random_state": 42,
+    "stratified": true,
+    "duplicate_feature_groups_kept_together": true,
+    "train_records": 241,
+    "test_records": 61,
+    "cross_validation": "Stratified five-fold CV on training records only"
+  },
+  "training_timestamp": "2026-12-17T08:08:06.002049+00:00"
 }

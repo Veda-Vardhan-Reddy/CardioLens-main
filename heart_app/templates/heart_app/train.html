@@ -92,7 +92,14 @@
     {% if trained %}
         <div class="status status-success" role="status">
             <strong>✓ Model training completed successfully.</strong>
-            The evaluation results below were loaded from the project's saved model-comparison report.
+            The evaluation results below are from your account's saved personal model-comparison report.
+        </div>
+    {% endif %}
+
+    {% if dataset_available and model_available and not model_matches_upload %}
+        <div class="warning" role="status">
+            <strong>Your saved personal model was trained on an earlier dataset upload.</strong>
+            The current upload has not been trained yet. Train again to create a model and report for the current dataset. The previous model remains available and is labeled accordingly on prediction pages.
         </div>
     {% endif %}
 
@@ -132,16 +139,25 @@
                 <div class="model-card"><div class="model-symbol">RF+SFS</div><strong>Random Forest + SFS</strong><span>Forward feature selection within CV folds</span></div>
             </div>
 
-            <form method="post" action="{% url 'train_models' %}" id="train-form">
-                {% csrf_token %}
-                <div class="action-row">
-                    <button class="btn-primary training-button" id="train-button" type="submit">
-                        Start model training <span aria-hidden="true">→</span>
-                    </button>
-                    <a class="btn-secondary" href="{% url 'split_dataset' %}">Back to dataset split</a>
-                </div>
-            </form>
-            <div class="training-progress" id="training-progress" role="status" aria-live="polite">Training eight models, including feature selection with cross-validation. This can take a few minutes; keep this page open.</div>
+            {% if dataset_available and split_configured %}
+                <div class="notice"><strong>Confirmed split:</strong> {{ test_percent }}% held out for final testing. Cross-validation and model selection use only the training partition.</div>
+                <form method="post" action="{% url 'train_models' %}" id="train-form">
+                    {% csrf_token %}
+                    <div class="action-row">
+                        <button class="btn-primary training-button" id="train-button" type="submit">
+                            Start model training <span aria-hidden="true">→</span>
+                        </button>
+                        <a class="btn-secondary" href="{% url 'split_dataset' %}">Back to dataset split</a>
+                    </div>
+                </form>
+                <div class="training-progress" id="training-progress" role="status" aria-live="polite">Training eight models, including feature selection with cross-validation. This can take a few minutes; keep this page open.</div>
+            {% elif not dataset_available %}
+                <div class="warning"><strong>Upload a dataset first.</strong> Then inspect it, confirm a train/test split, and return here.</div>
+                <div class="action-row"><a class="btn-primary" href="{% url 'upload_dataset' %}">Upload dataset →</a></div>
+            {% else %}
+                <div class="warning"><strong>Confirm the data split before training.</strong> Choose the testing ratio and click Create data split so you can review the rows and counts.</div>
+                <div class="action-row"><a class="btn-primary" href="{% url 'split_dataset' %}">Review train/test split →</a></div>
+            {% endif %}
 
             <div class="notice">
                 <strong>Next:</strong> after training, use the Evaluation &amp; Graphs page to view the model comparison chart. The chart should use the metrics recorded by the pipeline.

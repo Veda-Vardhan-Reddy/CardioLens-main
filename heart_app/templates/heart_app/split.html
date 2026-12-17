@@ -1,7 +1,8 @@
 
 {% extends "heart_app/base.html" %}
+{% load dict_extras %}
 
-{% block title %}Split Dataset | CardioLens{% endblock %}
+{% block title %}Train/Test Split | CardioLens{% endblock %}
 
 {% block extra_head %}
 <style>
@@ -48,6 +49,13 @@
     .class-card { padding:14px; border:1px solid #e2e8f0; border-radius:12px; }
     .class-card strong { display:block; color:#172554; font-size:1.1rem; }
     .class-card span { display:block; margin-top:5px; color:#64748b; font-size:.8rem; }
+    .record-preview { margin-top:24px; }
+    .record-preview h2 { color:#172554; font-size:1.1rem; margin:0 0 6px; }
+    .record-preview p { color:#64748b; font-size:.85rem; line-height:1.55; margin:0 0 12px; }
+    .preview-scroll { overflow-x:auto; border:1px solid #e2e8f0; border-radius:12px; }
+    .preview-table { border-collapse:collapse; min-width:1000px; width:100%; font-size:.78rem; }
+    .preview-table th,.preview-table td { padding:9px 11px; border-bottom:1px solid #edf2f7; text-align:left; white-space:nowrap; }
+    .preview-table th { background:#f1f5f9; color:#475569; }
     .workflow { display:grid; gap:14px; }
     .workflow-step { display:flex; gap:12px; align-items:flex-start; }
     .step-num { flex:0 0 30px; height:30px; display:grid; place-items:center; border-radius:10px; background:#eff6ff; color:#1d4ed8; font-weight:800; font-size:.82rem; }
@@ -71,8 +79,8 @@
     <header class="page-heading">
         <div>
             <div class="eyebrow">Model preparation · Step 03</div>
-            <h1>Split your dataset</h1>
-            <p>Choose a training/testing ratio and inspect the resulting record counts before proceeding to model training.</p>
+            <h1>Train/Test Split</h1>
+            <p>Choose what percentage of your cleaned dataset to hold out for testing. After you click <strong>Create data split</strong>, the training and testing row counts appear at the top of this page.</p>
         </div>
         <div class="step-chip"><span>●</span> Train / test configuration</div>
     </header>
@@ -88,10 +96,11 @@
     {% endif %}
 
     {% if summary %}
-        <div class="success" role="status">
-            <strong>Dataset split calculated successfully.</strong>
-            The summary below reflects the selected ratio.
-        </div>
+        {% if split_confirmed %}
+            <div class="success" role="status"><strong>Split confirmed for training.</strong> The displayed training and test rows use the selected ratio.</div>
+        {% else %}
+            <div class="notice" role="status"><strong>Split preview.</strong> Click Create data split to confirm this ratio before training.</div>
+        {% endif %}
 
         <div class="result-grid">
             <div class="result-card">
@@ -129,6 +138,20 @@
                 <span>Testing records labelled 1</span>
             </div>
         </div>
+
+        <div class="success" role="note"><strong>Training boundary:</strong> models and cross-validation use only the training rows. Test rows are held aside and used only for final evaluation; they are not used to fit or select the model.</div>
+
+        <section class="record-preview">
+            <h2>Training data preview · first 10 of {{ summary.train }} rows</h2>
+            <p>These rows are used to fit the models and run cross-validation. Missing features are filled from training data during model fitting.</p>
+            <div class="preview-scroll"><table class="preview-table"><thead><tr>{% for column in summary.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in summary.train_preview %}<tr>{% for column in summary.columns %}<td>{{ row|get_item:column }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+        </section>
+
+        <section class="record-preview">
+            <h2>Held-out test data preview · first 10 of {{ summary.test }} rows</h2>
+            <p>These rows are kept out of model training and cross-validation. They are used after training to calculate final test metrics.</p>
+            <div class="preview-scroll"><table class="preview-table"><thead><tr>{% for column in summary.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead><tbody>{% for row in summary.test_preview %}<tr>{% for column in summary.columns %}<td>{{ row|get_item:column }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+        </section>
     {% endif %}
 
     <div class="layout" style="margin-top:22px;">
@@ -222,7 +245,7 @@
                 </div>
 
                 <div class="action-row">
-                    <a class="btn-primary" href="{% url 'train_models' %}">Go to model training</a>
+                    {% if split_confirmed %}<a class="btn-primary" href="{% url 'train_models' %}">Continue to model training →</a>{% else %}<span class="help">Confirm the split with the button to continue to training.</span>{% endif %}
                     <a class="btn-secondary" href="{% url 'dashboard' %}">Dashboard</a>
                 </div>
             </div>

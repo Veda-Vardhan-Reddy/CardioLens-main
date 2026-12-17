@@ -251,10 +251,9 @@
         <span class="upload-eyebrow">Step 01 · Dataset preparation</span>
         <h1>Upload a personal training dataset</h1>
         <p>
-            Add a labeled CSV for a separate personal model workflow. The original
-            dataset, model, and evaluation report remain in their original paths.
-            The application checks the required columns and prepares the file
-            for inspection, splitting, model training, and evaluation.
+            Add a labeled CSV for your account's personal workflow. It is kept
+            separate from the built-in original model and report. After upload,
+            inspect the cleaned rows, choose a split, then train your models.
         </p>
     </section>
 
@@ -269,6 +268,7 @@
             {% if success %}
                 <div class="upload-success" role="status">
                     <strong>Upload successful:</strong> {{ success }}
+                    <div><a class="upload-link" href="{% url 'preprocess' %}">Review preprocessing →</a></div>
                 </div>
             {% elif messages %}
                 {% for message in messages %}
@@ -290,7 +290,7 @@
                 <label class="upload-dropzone" for="datasetFile">
                     <span class="upload-file-icon" aria-hidden="true">↑</span>
                     <strong>Choose your CSV dataset</strong>
-                    <p>CSV format only · Use a labeled dataset for training</p>
+                    <p>CSV format only · 10,000 records maximum · Include target labels</p>
                     <input
                         class="upload-file-input"
                         type="file"
@@ -324,7 +324,7 @@
                     <span class="upload-info-mark">✓</span>
                     <div>
                         <strong>CSV file with target labels</strong>
-                        <span>Training data must contain a target column named <code>num</code> or <code>target</code>.</span>
+                        <span>Training data must include <code>num</code>, <code>target</code>, <code>heartdisease</code>, or <code>heart_disease</code>.</span>
                     </div>
                 </div>
 
@@ -340,7 +340,7 @@
                     <span class="upload-info-mark">01</span>
                     <div>
                         <strong>Binary target conversion</strong>
-                        <span>Zero maps to class 0; positive values map to class 1. Negative or missing target values are rejected.</span>
+                        <span>Zero maps to class 0; positive values map to class 1. Rows with missing targets are removed; negative targets are rejected.</span>
                     </div>
                 </div>
 
@@ -348,7 +348,7 @@
                     <span class="upload-info-mark">↗</span>
                     <div>
                         <strong>Next step</strong>
-                        <span>After a successful upload, this page stays open and displays the upload confirmation. You can then open Preprocess to inspect the dataset.</span>
+                        <span>After upload, open Preprocess to compare your original CSV with the rows prepared for training.</span>
                     </div>
                 </div>
             </div>
@@ -367,9 +367,10 @@
     </div>
 
     <div class="upload-note">
+        <strong>Privacy:</strong> Upload only de-identified data you are authorized to use. Do not upload names, addresses, medical record numbers, or other identifying information. Demo hosting may clear stored files after a restart.<br><br>
         <strong>Research note:</strong> Missing feature cells are retained for
-        training-fold median imputation; missing targets are removed. Exact duplicate
-        rows are removed. Check for possible data leakage before interpreting
+        training-fold imputation (median for continuous fields, most frequent code for categories); rows with missing targets and exact duplicate
+        rows are removed. A <code>?</code> is treated as missing. Up to 1,500 cleaned training rows are supported per run. Check for possible data leakage before interpreting
         evaluation scores. This application is a research prototype, not a medical device.
     </div>
 

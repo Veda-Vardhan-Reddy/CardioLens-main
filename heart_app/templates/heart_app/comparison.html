@@ -64,13 +64,17 @@
             <option value="personal" {% if source == 'personal' %}selected{% endif %}>Personal dataset</option>
         </select>
     </form>
-    <div class="notice"><strong>{{ source_label }}</strong> · {% if run_metadata %}Model run {{ run_metadata.training_timestamp }} · dataset SHA-256 {{ run_metadata.dataset_sha256 }}{% elif source == 'original' %}Existing original report (legacy format; source run metadata is unavailable).{% else %}No personal training run has completed yet.{% endif %}</div>
+    <div class="notice"><strong>{{ source_label }}</strong> · {% if run_metadata %}Model run {{ run_metadata.training_timestamp }} · dataset SHA-256 {{ run_metadata.dataset_sha256 }}{% elif source == 'original' and source_metadata.unique_dataset_records %}Re-evaluation used {{ source_metadata.unique_dataset_records }} unique feature records; {{ source_metadata.duplicate_feature_records_removed }} repeated source rows were excluded. Stratified {{ source_metadata.split.test_size|floatformat:0 }} holdout; random state {{ source_metadata.split.random_state }}.{% elif source == 'original' %}Existing original report (legacy format; source run metadata is unavailable).{% else %}No personal training run has completed yet.{% endif %}</div>
+    {% if source == 'personal' and selected_model_name and personal_dataset_available and not model_matches_upload %}
+    <div class="warning" role="status"><strong>These are results from your previous personal training run.</strong> A newer dataset upload is saved. Train the current upload to replace this report and model.</div>
+    {% endif %}
     {% if selected_model_name %}
     <div class="notice">
         <strong>Model used for predictions: {{ selected_model_name }}</strong><br>
         {% if source == 'personal' and selection_row %}
             This model had the highest mean five-fold CV accuracy among the models evaluated for this personal training run ({{ selection_row.cv_accuracy_mean|floatformat:4 }}). CV used training data only. Held-out test metrics are reported separately and may rank models differently.
         {% endif %}
+        {% if source == 'original' %}<br>This RF+SFS model is the designated original prediction workflow. It is not selected because it has the highest CV score; the report shows test results for all eight models separately.{% endif %}
         {% if source == 'personal' and run_metadata.split %}<br>Run split: {{ run_metadata.split.test_size|floatformat:0 }} held out, stratified; random state {{ run_metadata.split.random_state }}.{% endif %}
     </div>
     {% endif %}
@@ -140,7 +144,7 @@
                     <strong>How to read the table:</strong> Accuracy, precision, recall (sensitivity), and F-score are read from the held-out test results. Compare several metrics together rather than relying on accuracy alone.
                 </div>
                 <div class="warning">
-                    <strong>Research caution:</strong> The original dataset contains many duplicate records, which may inflate performance if related records occur in both training and validation/test partitions. Disclose this limitation and validate on appropriately separated data. This application is for research and education, not medical diagnosis.
+                    <strong>Research limitation:</strong> {% if source == 'original' %}Exact repeated feature records from the bundled source were removed before splitting. Near-duplicate or related patient records may still affect performance; external validation is needed.{% else %}Exact duplicate records are removed before splitting, and identical feature records with conflicting labels are rejected. Related or near-duplicate records may still affect performance; external validation is needed.{% endif %} This application is for research and education, not medical diagnosis.
                 </div>
 
                 <!-- Model comparison graph: inserted below the evaluation table and research caution -->

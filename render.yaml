@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: bash build.sh
-    startCommand: python manage.py migrate && gunicorn heart_project.wsgi:application --bind 0.0.0.0:$PORT
+    startCommand: python manage.py migrate && gunicorn heart_project.wsgi:application --bind 0.0.0.0:$PORT --workers 1 --timeout 300
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
@@ -12,3 +12,5 @@ services:
         generateValue: true
       - key: DEBUG
         value: "False"
+      - key: LOKY_MAX_CPU_COUNT
+        value: "1"

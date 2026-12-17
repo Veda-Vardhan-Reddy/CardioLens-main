@@ -130,7 +130,7 @@
                 <div class="notice">
                     <strong>Expected feature columns:</strong>
                     <span class="template-code">age, sex, cp, trestbps, chol, fbs, restecg, thalach, exang, oldpeak, slope, ca, thal</span>
-                    Make sure the column names match your model's expected feature names. Do not include a target column unless your view explicitly supports it.
+                    Extra columns are carried through to the results. If the file contains a target label, it is not used to calculate evaluation metrics.
                 </div>
             </div>
         </section>
@@ -153,7 +153,7 @@
                 </ul>
 
                 <div class="warning">
-                    <strong>Research note:</strong> CSV predictions are model outputs, not clinical diagnoses. Do not use this prototype to make treatment decisions.
+                    <strong>Research and privacy note:</strong> CSV predictions are model outputs, not clinical diagnoses. Do not use this prototype to make treatment decisions. Upload only de-identified data you are authorized to use; demo hosting may clear stored files after a restart.
                 </div>
 
                 <div class="action-row">
@@ -170,7 +170,7 @@
             <div class="panel-icon">✓</div>
             <div>
                 <h2>CSV Prediction Results</h2>
-                <p>Predictions from {{ selected_model }} model: {{ model_source }}.</p>
+                <p>Predictions from <strong>{{ selected_model }}</strong> · {{ model_source_label }}.</p>
             </div>
         </div>
 

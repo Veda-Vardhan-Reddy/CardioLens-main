@@ -1,8 +1,8 @@
 {
   "source": "data/heart.csv",
-  "description": "Observed feature bounds and categorical values from the bundled original dataset (1,025 rows). Personal training uploads are checked against this schema.",
+  "description": "Observed feature bounds and categorical values for the bundled original prediction model. Personal models store bounds and category codes from their own training partition.",
   "features": {
-    "age": {"min": 29, "max": 77},
+    "age": {"min": 20, "max": 90},
     "sex": {"min": 0, "max": 1, "categories": [0, 1]},
     "cp": {"min": 0, "max": 3, "categories": [0, 1, 2, 3]},
     "trestbps": {"min": 94, "max": 200},

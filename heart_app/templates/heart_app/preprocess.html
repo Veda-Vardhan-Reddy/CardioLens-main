@@ -84,26 +84,36 @@
                     <div class="metric-grid">
                         <div class="metric"><span>Rows before → after</span><strong>{{ summary.total_records }} → {{ summary.cleaned_records }}</strong><small>{{ summary.rows_removed }} rows removed from training data</small></div>
                         <div class="metric"><span>Input features</span><strong>{{ summary.total_features|default:"13" }}</strong><small>Expected clinical attributes</small></div>
-                        <div class="metric"><span>Missing feature cells</span><strong>{{ summary.missing_values }} → {{ summary.remaining_missing_values }}</strong><small>Before → after row cleaning; remaining cells are median-imputed during training</small></div>
+                        <div class="metric"><span>Missing feature cells</span><strong>{{ summary.missing_values }} found · {{ summary.imputation_count }} to fill</strong><small>These cells are filled automatically when you train the models</small></div>
                         <div class="metric"><span>Exact duplicate rows</span><strong>{{ summary.duplicate_rows }} found · {{ summary.duplicates_removed }} removed</strong><small>Duplicates do not enter training</small></div>
                         <div class="metric"><span>Missing target rows removed</span><strong>{{ summary.missing_targets_removed }}</strong><small>Rows without labels cannot train the model</small></div>
                         <div class="metric"><span>Class 0 records</span><strong>{{ summary.class_0|default:"0" }}</strong><small>Target label 0</small></div>
                         <div class="metric"><span>Class 1 records</span><strong>{{ summary.class_1|default:"0" }}</strong><small>Target label 1</small></div>
                     </div>
+                    <div class="success-note"><strong>Next step:</strong> choose a train/test ratio and review the training and testing record counts.</div>
+                    <div class="action-row"><a class="btn-primary" href="{% url 'split_dataset' %}">Continue to Train/Test Split →</a></div>
 
-                    {% if summary.invalid_target_rows %}
-                        <div class="error-note"><strong>Target warning:</strong> {{ summary.invalid_target_rows }} row(s) have missing or invalid target labels. Correct these before training.</div>
+                    {% if summary.uploaded_preview %}
+                        <h3 style="margin:24px 0 8px;color:#172554;">Before preprocessing · uploaded rows</h3>
+                        <p style="color:#64748b;margin:0 0 10px;">First 8 rows of your upload, before duplicate and missing-target rows are removed. Missing cells are marked <strong>MISSING</strong>.</p>
+                        <div class="preview-wrap">
+                            <table class="preview-table">
+                                <thead><tr>{% for column in summary.uploaded_columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+                                <tbody>
+                                    {% for row in summary.uploaded_preview %}
+                                        <tr>{% for column in summary.uploaded_columns %}<td>{{ row|get_item:column }}</td>{% endfor %}</tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
                     {% endif %}
-
                     {% if summary.preview %}
+                        <h3 style="margin:24px 0 8px;color:#172554;">After row preprocessing · training rows</h3>
+                        <p style="color:#64748b;margin:0 0 10px;">First 8 retained rows after removing duplicates and missing-target rows. Missing feature cells will be filled during training.</p>
                         <div class="preview-wrap">
                             <table class="preview-table">
                                 <thead><tr>{% for column in summary.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
-                                <tbody>
-                                    {% for row in summary.preview %}
-                                        <tr>{% for column in summary.columns %}<td>{{ row|get_item:column }}</td>{% endfor %}</tr>
-                                    {% endfor %}
-                                </tbody>
+                                <tbody>{% for row in summary.preview %}<tr>{% for column in summary.columns %}<td>{{ row|get_item:column }}</td>{% endfor %}</tr>{% endfor %}</tbody>
                             </table>
                         </div>
                     {% endif %}
@@ -114,14 +124,10 @@
                 {% endif %}
 
                 {% if summary %}
-                    <form method="post" action="{% url 'preprocess' %}" id="preprocessForm">
-                        {% csrf_token %}
-                        <div class="action-row">
-                            <button class="btn-primary" type="submit" id="preprocessButton">Validate dataset <span aria-hidden="true">→</span></button>
-                            <a class="btn-secondary" href="{% url 'upload_dataset' %}">Upload another dataset</a>
-                        </div>
-                    </form>
-                    <div class="success-note">The cleaned preview reflects the rows used for training. Remaining missing feature cells are kept here and imputed from each training fold; upload files are preserved separately from this prepared dataset.</div>
+                    <div class="action-row">
+                        <a class="btn-secondary" href="{% url 'upload_dataset' %}">Upload another dataset</a>
+                    </div>
+                    <div class="success-note">The before/after previews show which rows are removed. Missing feature values will be filled during model training.</div>
                 {% endif %}
             </div>
         </section>
@@ -136,7 +142,7 @@
                     <div class="workflow-step"><div class="step-num">4</div><div><strong>Train models</strong><span>Train and compare the configured machine-learning algorithms.</span></div></div>
                 </div>
                 <div class="action-row">
-                    <a class="btn-secondary" href="{% url 'split_dataset' %}">Go to dataset split</a>
+                    <a class="btn-secondary" href="{% url 'split_dataset' %}">Go to Train/Test Split</a>
                     <a class="btn-secondary" href="{% url 'dashboard' %}">Back to dashboard</a>
                 </div>
             </div>
@@ -144,16 +150,4 @@
     </div>
 </div>
 
-<script>
-(function () {
-    const form = document.getElementById("preprocessForm");
-    const button = document.getElementById("preprocessButton");
-    if (form && button) {
-        form.addEventListener("submit", function () {
-            button.disabled = true;
-            button.textContent = "Validating...";
-        });
-    }
-})();
-</script>
 {% endblock %}

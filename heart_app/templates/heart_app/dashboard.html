@@ -336,11 +336,13 @@
     {% endif %}
 
     {% if summary %}
+        <div class="dash-section-heading"><div><h2>{{ dataset_label }}</h2><p>Counts below describe your account’s uploaded training CSV.</p></div></div>
+        {% if rows and not model_matches_upload %}<section class="dash-alert"><strong>Your saved personal results are from an earlier upload.</strong> Train the current dataset to update the model and report.</section>{% endif %}
         <section class="dash-stats" aria-label="Dataset summary">
             <article class="dash-stat">
                 <div class="dash-stat-label">Total records</div>
                 <div class="dash-stat-value">{{ summary.total_records }}</div>
-                <div class="dash-stat-foot">Rows currently loaded</div>
+                <div class="dash-stat-foot">Rows in your upload before cleaning</div>
             </article>
             <article class="dash-stat">
                 <div class="dash-stat-label">Input features</div>
@@ -358,6 +360,8 @@
                 <div class="dash-stat-foot">Duplicates may affect evaluation</div>
             </article>
         </section>
+    {% else %}
+        <section class="dash-alert"><strong>No personal dataset uploaded yet.</strong> Upload a labeled CSV to see your dataset summary and begin your own training workflow.</section>
     {% endif %}
 
     <section>
@@ -394,8 +398,8 @@
                     <span class="dash-step-icon">⇄</span>
                     <span class="dash-step-number">STEP 03</span>
                 </div>
-                <h3>Split Dataset</h3>
-                <p>Review the stratified training and testing split used for evaluation.</p>
+                <h3>Train/Test Split</h3>
+                <p>Choose how much data to reserve for testing, then review the record counts.</p>
                 <span class="dash-step-link">View split →</span>
             </a>
 
@@ -405,7 +409,7 @@
                     <span class="dash-step-number">STEP 04</span>
                 </div>
                 <h3>Train Models</h3>
-                <p>Run eight classification pipelines and save the proposed model.</p>
+                <p>Evaluate eight classifiers and save your account’s best personal model.</p>
                 <span class="dash-step-link">Train classifiers →</span>
             </a>
 
@@ -435,7 +439,7 @@
                     <span class="dash-step-number">STEP 06B</span>
                 </div>
                 <h3>CSV Prediction</h3>
-                <p>Upload a testdata CSV to predict multiple records and download results.</p>
+                <p>Upload a test CSV to generate and review predictions for multiple records.</p>
                 <span class="dash-step-link">Upload test CSV →</span>
             </a>
 
@@ -487,8 +491,8 @@
         <section>
             <div class="dash-section-heading">
                 <div>
-                    <h2>Latest saved model comparison</h2>
-                    <p>Metrics from the existing comparison report.</p>
+                    <h2>Your latest personal model comparison</h2>
+                    <p>Metrics from your account’s latest successful training run.</p>
                 </div>
                 <a class="dash-step-link" href="{% url 'comparison' %}">Full evaluation →</a>
             </div>
@@ -522,8 +526,8 @@
         </section>
     {% else %}
         <section class="dash-alert">
-            <strong>No model comparison report found yet.</strong>
-            Upload and prepare your dataset, then open Train Models to generate the evaluation report.
+            <strong>No personal model results yet.</strong>
+            Upload and prepare your dataset, then train models to create your personal evaluation report. The original model’s results remain available under Evaluation &amp; Graphs.
         </section>
     {% endif %}
 

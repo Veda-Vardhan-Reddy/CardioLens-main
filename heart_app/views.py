@@ -1,6 +1,5 @@
 
 import json
-import joblib
 import pandas as pd
 
 from django.shortcuts import render, redirect
@@ -9,13 +8,12 @@ from django.contrib import messages
 from django.contrib.auth import login, logout
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import AuthenticationForm, UserCreationForm
-from django.http import HttpResponse
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from sklearn.model_selection import train_test_split
 
 from ml_engine import pipeline
-from ml_engine.pipeline import FEATURES, LABELS, predict, get_report
+from ml_engine.pipeline import FEATURES, LABELS, predict
 
 
 # =========================================================
@@ -89,20 +87,30 @@ def logout_view(request):
 @login_required
 def dashboard(request):
     summary = None
-    rows = get_report()
+    rows = pipeline.get_source_report("personal", request.user.pk)
     error = None
+    dataset_label = "No personal dataset uploaded"
+    model_matches_upload = pipeline.personal_model_matches_current_upload(request.user.pk)
 
     try:
-        df = pipeline.load_data()
-
-        summary = {
-            "total_records": len(df),
-            "total_features": len(FEATURES),
-            "missing_values": int(df[FEATURES].isnull().sum().sum()),
-            "duplicate_rows": int(df.duplicated().sum()),
-            "class_0": int((df["num"] == 0).sum()),
-            "class_1": int((df["num"] == 1).sum()),
-        }
+        data_path = pipeline.personal_paths(request.user.pk)["raw_data"]
+        if data_path.is_file():
+            df = pd.read_csv(data_path, na_values=["?", " ?"])
+            df.columns = [str(column).strip().lower() for column in df.columns]
+            for alias in ("target", "heartdisease", "heart_disease"):
+                if "num" not in df.columns and alias in df.columns:
+                    df = df.rename(columns={alias: "num"})
+                    break
+            cleaned, cleaning = pipeline.validate_training_csv(df)
+            summary = {
+                "total_records": len(df),
+                "total_features": len(FEATURES),
+                "missing_values": int(df[FEATURES].isna().sum().sum()),
+                "duplicate_rows": cleaning["duplicates_removed"],
+                "class_0": int((cleaned["num"] == 0).sum()),
+                "class_1": int((cleaned["num"] == 1).sum()),
+            }
+            dataset_label = "Your personal upload (before row cleaning)"
 
     except Exception as exc:
         error = str(exc)
@@ -121,6 +129,8 @@ def dashboard(request):
 
     return render(request, "heart_app/dashboard.html", {
         "summary": summary,
+        "dataset_label": dataset_label,
+        "model_matches_upload": model_matches_upload,
         "rows": rows,
         "error": error,
         "chart_labels": json.dumps(chart_labels),
@@ -156,12 +166,15 @@ def upload_dataset(request):
         if uploaded_file.size > 25 * 1024 * 1024:
             raise ValueError("File size must not exceed 25 MB.")
 
-        df = pd.read_csv(uploaded_file)
+        df = pd.read_csv(uploaded_file, na_values=["?", " ?"])
 
         if df.empty:
             raise ValueError("The uploaded CSV contains no records.")
+        if len(df) > 10000:
+            raise ValueError("Please upload no more than 10,000 training records at a time.")
 
         df, cleaning = pipeline.save_personal_upload(df, request.user.pk)
+        request.session.pop("personal_test_size", None)
 
         messages.success(
             request,
@@ -201,6 +214,7 @@ def upload_dataset(request):
 # =========================================================
 
 
+@require_http_methods(["GET"])
 @login_required
 def preprocess(request):
     try:
@@ -210,7 +224,7 @@ def preprocess(request):
         if not data_path.exists():
             raise ValueError("Upload a dataset first.")
 
-        df = pd.read_csv(data_path)
+        df = pd.read_csv(data_path, na_values=["?", " ?"])
 
         df.columns = [
             str(column).strip().lower()
@@ -238,30 +252,31 @@ def preprocess(request):
 
         raw_rows = len(df)
         raw_missing = int(df[FEATURES].isna().sum().sum())
-        raw_duplicates = int(df[required_columns].duplicated().sum())
+        uploaded_preview = df[required_columns].head(8).astype(object).where(
+            pd.notna(df[required_columns].head(8)), "MISSING"
+        ).to_dict("records")
         cleaned, cleaning = pipeline.validate_training_csv(df)
+        raw_duplicates = cleaning["duplicates_removed"]
+        cleaned_preview = cleaned.head(8).astype(object).where(
+            pd.notna(cleaned.head(8)), "MISSING · filled during training"
+        ).to_dict("records")
         summary = {
             "total_records": raw_rows,
             "cleaned_records": len(cleaned),
             "rows_removed": cleaning["rows_removed_total"],
             "total_features": len(FEATURES),
             "missing_values": raw_missing,
-            "remaining_missing_values": int(cleaned[FEATURES].isna().sum().sum()),
+            "imputation_count": int(cleaned[FEATURES].isna().sum().sum()),
             "duplicate_rows": raw_duplicates,
             "duplicates_removed": cleaning["duplicates_removed"],
             "missing_targets_removed": cleaning["missing_targets_removed"],
             "class_0": int((cleaned["num"] == 0).sum()),
             "class_1": int((cleaned["num"] == 1).sum()),
             "columns": list(cleaned.columns),
-            "preview": cleaned.head(10).where(pd.notna(cleaned.head(10)), "—").to_dict("records"),
+            "uploaded_columns": required_columns,
+            "uploaded_preview": uploaded_preview,
+            "preview": cleaned_preview,
         }
-
-        if request.method == "POST":
-            messages.success(
-                request,
-                f"Preprocessing summary: {raw_rows} uploaded rows → {len(cleaned)} training rows; "
-                f"{cleaning['rows_removed_total']} rows removed."
-            )
 
         return render(
             request,
@@ -318,18 +333,17 @@ def split_dataset(request):
             )
 
         # Read the selected test ratio from the form.
-        test_size = 0.20
+        test_size = float(request.session.get("personal_test_size", 0.20))
 
         if request.method == "POST":
+            request.session.pop("personal_test_size", None)
             try:
                 test_size = float(request.POST.get("test_size", "0.20"))
-            except (TypeError, ValueError):
-                test_size = 0.20
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Please select a valid testing ratio.") from exc
 
         if test_size not in (0.20, 0.25, 0.30):
             raise ValueError("Please select a valid testing ratio.")
-        if request.method == "POST":
-            request.session["personal_test_size"] = test_size
 
         X_train, X_test, y_train, y_test = train_test_split(
             X,
@@ -338,6 +352,15 @@ def split_dataset(request):
             random_state=42,
             stratify=y
         )
+        if y_train.value_counts().min() < 5:
+            raise ValueError(
+                "This split leaves fewer than five training records in a target class, "
+                "so five-fold cross-validation cannot run. Choose a smaller testing ratio or upload more records."
+            )
+        if request.method == "POST":
+            request.session["personal_test_size"] = test_size
+        train_frame = pd.concat([X_train, y_train.rename("num")], axis=1).head(10)
+        test_frame = pd.concat([X_test, y_test.rename("num")], axis=1).head(10)
 
         summary = {
             "total": len(df),
@@ -350,11 +373,22 @@ def split_dataset(request):
             "test_size": test_size,
             "train_percent": int((1 - test_size) * 100),
             "test_percent": int(test_size * 100),
+            "train_preview": train_frame.astype(object).where(
+                pd.notna(train_frame), "MISSING · filled during training"
+            ).to_dict("records"),
+            "test_preview": test_frame.astype(object).where(
+                pd.notna(test_frame), "MISSING · filled from training data"
+            ).to_dict("records"),
+            "columns": list(FEATURES) + ["num"],
         }
 
         return render(request, "heart_app/split.html", {
             "summary": summary,
             "error": None,
+            "split_confirmed": (
+                request.method == "POST"
+                or "personal_test_size" in request.session
+            ),
         })
 
     except Exception as exc:
@@ -382,6 +416,8 @@ def train_models(request):
         try:
             if not paths["data"].is_file():
                 raise ValueError("Upload a valid personal labeled CSV first.")
+            if "personal_test_size" not in request.session:
+                raise ValueError("Complete and confirm the Train/Test Split step before training.")
             frame = pd.read_csv(paths["data"])
             test_size = float(request.session.get("personal_test_size", 0.20))
             report, metadata = pipeline.train_personal(frame, request.user.pk, test_size=test_size)
@@ -392,12 +428,17 @@ def train_models(request):
             error = str(exc)
             rows = pipeline.get_source_report("personal", request.user.pk)
     model_exists = paths["model"].is_file() and paths["metadata"].is_file()
+    model_matches_upload = pipeline.personal_model_matches_current_upload(request.user.pk)
 
     return render(request, "heart_app/train.html", {
         "error": error,
         "rows": rows,
         "trained": trained,
         "model_available": model_exists,
+        "model_matches_upload": model_matches_upload,
+        "dataset_available": paths["data"].is_file(),
+        "split_configured": "personal_test_size" in request.session,
+        "test_percent": int(float(request.session.get("personal_test_size", 0.20)) * 100),
     })
 
 
@@ -455,7 +496,10 @@ def comparison(request):
         "rows": rows,
         "source": source if not error else request.GET.get("source", "original"),
         "source_label": "Personal dataset" if source == "personal" else "Original dataset",
+        "source_metadata": selected_meta,
         "run_metadata": selected_meta if source == "personal" else None,
+        "personal_dataset_available": user_paths["data"].is_file(),
+        "model_matches_upload": pipeline.personal_model_matches_current_upload(request.user.pk) if source == "personal" and selected_model_name else None,
         "selected_model_name": selected_model_name,
         "selection_row": selection_row,
         "error": error,
@@ -587,15 +631,32 @@ def predict_view(request):
             error = f"Prediction failed: {exc}"
             result = None
 
+    model_options = pipeline.model_options(request.user.pk)
+    model_schemas = {}
+    for source, _title in model_options:
+        try:
+            model_schemas[source] = pipeline.model_feature_schema(source, request.user.pk)
+        except (ValueError, FileNotFoundError):
+            continue
+    selected_model = request.POST.get("model_source", "original")
+    feature_schema = model_schemas.get(selected_model, pipeline.schema()["features"])
+    selected_model_title = next(
+        (title for source, title in model_options if source == selected_model),
+        "No available model selected",
+    )
+    if result is not None:
+        result["model_source_label"] = selected_model_title
     context = {
         "features": FEATURES,
         "labels": LABELS,
-        "feature_schema": pipeline.schema()["features"],
+        "feature_schema": feature_schema,
+        "model_schemas": model_schemas,
         "result": result,
         "error": error,
         "precautions": precautions,
-        "model_options": pipeline.model_options(request.user.pk),
-        "selected_model": request.POST.get("model_source", "original"),
+        "model_options": model_options,
+        "selected_model": selected_model,
+        "selected_model_title": selected_model_title,
     }
 
     return render(
@@ -669,6 +730,10 @@ def csv_predict(request):
                 )
 
             predictions = model.predict(X).astype(int)
+            model_source_label = next(
+                (title for source, title in pipeline.model_options(request.user.pk) if source == selected_model),
+                "Unavailable model",
+            )
 
             output = df.copy()
             output["predicted_target"] = predictions
@@ -712,6 +777,7 @@ def csv_predict(request):
                 "total_records": len(results),
                 "selected_model": metadata.get("model_name", selected_model),
                 "model_source": selected_model,
+                "model_source_label": model_source_label,
                 "model_options": pipeline.model_options(request.user.pk),
                 "disease_count": int((predictions == 1).sum()),
                 "normal_count": int((predictions == 0).sum()),
