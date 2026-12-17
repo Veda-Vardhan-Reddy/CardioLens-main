@@ -2,7 +2,7 @@ services:
   - type: web
     name: cardiolens-main
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: bash build.sh
     startCommand: python manage.py migrate && gunicorn heart_project.wsgi:application --bind 0.0.0.0:$PORT
     envVars:
@@ -12,11 +12,3 @@ services:
         generateValue: true
       - key: DEBUG
         value: "False"
-      - key: CARDIOLENS_STORAGE_ROOT
-        value: /var/data/personal_users
-      - key: DATABASE_PATH
-        value: /var/data/db.sqlite3
-    disk:
-      name: cardiolens-data
-      mountPath: /var/data
-      sizeGB: 1
