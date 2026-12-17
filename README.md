@@ -33,5 +33,48 @@ After upload, review **Preprocess**, **Split**, then submit **Train Models**. Th
 
 Personal files are stored privately under `data/personal/training.csv`, `models/personal/` (model and metadata), and `reports/personal/model_comparison.csv`. They are not served as public media and do not overwrite original files. The metadata records feature order, validation schema, preprocessing, dataset fingerprint, split settings, cleaning counts, and timestamp. Model/report files are staged and atomically replaced after evaluation. The original report predates run metadata, so its source provenance is identified as legacy when viewed. Model outputs are educational research results, not medical diagnosis or validated clinical risk.
 
+## Set up from the GitHub ZIP (Windows)
+These steps are for someone who downloaded `CardioLens-main.zip` from GitHub's **Code → Download ZIP** button. They do not need Git.
+
+1. Install **Python 3.11** and make sure the Python launcher (`py`) is available. In PowerShell, check:
+   ```powershell
+   py -3.11 --version
+   ```
+2. Extract `CardioLens-main.zip` using File Explorer (**Right-click → Extract All**). Open PowerShell in the extracted `CardioLens-main` folder. For example:
+   ```powershell
+   cd "$HOME\Downloads\CardioLens-main"
+   ```
+   If you extracted it elsewhere, change the path to that folder.
+3. Create a virtual environment inside the project folder:
+   ```powershell
+   py -3.11 -m venv .venv
+   ```
+4. Activate it in PowerShell:
+   ```powershell
+   .\.venv\Scripts\Activate.ps1
+   ```
+   If PowerShell blocks activation scripts, run this for the current PowerShell window, then activate again:
+   ```powershell
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+   .\.venv\Scripts\Activate.ps1
+   ```
+5. Install Python packages:
+   ```powershell
+   python -m pip install --upgrade pip
+   pip install -r requirements.txt
+   ```
+6. Set up the local database and verify the project:
+   ```powershell
+   python manage.py migrate
+   python manage.py check
+   ```
+7. Start the web server:
+   ```powershell
+   python manage.py runserver
+   ```
+8. Open http://127.0.0.1:8000/ in a browser. Create an account, then upload a labeled CSV to train a personal model. To stop the server, return to PowerShell and press **Ctrl+C**.
+
+To start the project again later, open PowerShell in the extracted project folder, activate the environment with `\.venv\Scripts\Activate.ps1`, then run `python manage.py runserver`. Keep the `.venv` folder on that computer; it is local to that setup and is not included in the GitHub ZIP. For Linux or macOS, use `python3 -m venv .venv`, `source .venv/bin/activate`, then follow the package install, migration, check, and runserver commands above.
+
 ## Medical safety
 Educational prototype only, not a validated medical device. Do not use for diagnosis, treatment or emergency triage. The probability is not validated as calibrated individual risk.
