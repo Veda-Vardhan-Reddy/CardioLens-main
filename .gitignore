@@ -1,0 +1,13 @@
+venv/
+__pycache__/
+*.py[cod]
+db.sqlite3
+models/*.joblib
+models/model_metadata.json
+reports/*.csv
+data/heart.csv
+data/personal/
+models/personal/
+reports/personal/
+.venv/
+.pip-cache/
